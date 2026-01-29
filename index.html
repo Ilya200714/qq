@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Discord-like P2P Chat (Firebase prefilled)</title>
+  <title>Discord-like P2P Chat (Firebase prefilled, fixed signals)</title>
 
   <!-- Font Awesome & SimplePeer -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -77,14 +77,12 @@
       </div>
 
       <div class="room-controls">
-        <!-- Firebase config is prefilled automatically in script -->
         <input id="firebaseConfig" type="text" placeholder='Firebase config JSON (автоматически вставлен)' style="width:420px" />
         <button id="connectFirebaseBtn">Подключиться к Firebase</button>
 
         <input id="roomIdInput" type="text" placeholder="ID комнаты (например party-room)" style="width:180px" />
         <button id="createRoomBtn">Создать комнату</button>
         <button id="joinBtn" class="primary">Подключиться к комнате</button>
-        <!-- New: copy room link button -->
         <button id="copyRoomBtn" title="Копировать ссылку комнаты" style="margin-left:6px"><i class="fa fa-link"></i></button>
       </div>
 
@@ -160,7 +158,6 @@
     </div>
   </div>
 
-  <!-- Profile Modal (unchanged) -->
   <div class="modal-backdrop" id="modalBackdrop">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
       <h3 id="profileTitle">Настройки профиля</h3>
@@ -194,7 +191,7 @@
   </div>
 
   <script>
-    // ================= Firebase config (предзаполнен) =================
+    // ========== ВСТАВЬТЕ СВОЙ Firebase config (если другой) ==========
     const firebaseConfig = {
       apiKey: "AIzaSyAWq9olr91Ws7bF6k2GyzvPtCODRgAtEGY",
       authDomain: "voice-3c837.firebaseapp.com",
@@ -290,14 +287,17 @@
       }
     }
 
-    // ========== Firestore signaling ==========
+    // ========== Firestore signaling (fixed listeners) ==========
     async function createOrJoinRoom(){
       const room = $('roomIdInput').value.trim();
       if(!room){ alert('Введите ID комнаты'); return; }
       if(!state.firestore){ alert('Firebase не инициализирован'); return; }
       state.roomId = room;
+
       const partRef = state.firestore.collection('rooms').doc(state.roomId).collection('participants').doc(state.my.userId);
       await partRef.set({ userId: state.my.userId, username: state.my.username, avatar: state.my.avatar, joinedAt: firebase.firestore.FieldValue.serverTimestamp() });
+
+      // participants listener
       state.firestore.collection('rooms').doc(state.roomId).collection('participants').onSnapshot(snapshot => {
         snapshot.docChanges().forEach(ch => {
           const d = ch.doc.data();
@@ -310,6 +310,7 @@
           }
         });
         updateParticipantsList();
+        // create initiators to existing participants
         snapshot.docs.forEach(doc => {
           const d = doc.data();
           if(d.userId !== state.my.userId && !state.peers[d.userId]){
@@ -318,17 +319,45 @@
         });
       });
 
-      state.firestore.collection('rooms').doc(state.roomId).collection('signals')
-        .where('to', 'in', [state.my.userId, 'all']).orderBy('createdAt')
+      // signals collection
+      const signalsCol = state.firestore.collection('rooms').doc(state.roomId).collection('signals');
+
+      // listen signals targeted to me
+      signalsCol.where('to', '==', state.my.userId)
         .onSnapshot(snapshot => {
-          snapshot.docChanges().forEach(ch => {
-            if(ch.type === 'added'){
-              const sig = ch.doc.data();
-              if(sig.from === state.my.userId) return;
-              handleFirestoreSignal(sig);
+          snapshot.docChanges().forEach(change => {
+            if (change.type === 'added') {
+              const sig = change.doc.data();
+              if (sig.from === state.my.userId) {
+                // ignore own; delete
+                change.doc.ref.delete().catch(()=>{});
+                return;
+              }
+              console.log('Got signal (to me):', sig);
+              handleFirestoreSignal(sig).then(()=>{
+                change.doc.ref.delete().catch(e => console.warn('Failed to delete signal doc', e));
+              }).catch(e => { console.error('Error handling signal', e); });
             }
           });
-        });
+        }, err => console.error('signals (to me) error', err));
+
+      // listen broadcast signals
+      signalsCol.where('to', '==', 'all')
+        .onSnapshot(snapshot => {
+          snapshot.docChanges().forEach(change => {
+            if (change.type === 'added') {
+              const sig = change.doc.data();
+              if (sig.from === state.my.userId) {
+                change.doc.ref.delete().catch(()=>{});
+                return;
+              }
+              console.log('Got broadcast signal:', sig);
+              handleFirestoreSignal(sig).then(()=>{
+                change.doc.ref.delete().catch(e => console.warn('Failed to delete broadcast signal doc', e));
+              }).catch(e => { console.error('Error handling broadcast signal', e); });
+            }
+          });
+        }, err => console.error('signals (all) error', err));
 
       $('voiceStatus').textContent = 'В комнате: ' + state.roomId;
       broadcastPresence();
@@ -345,15 +374,26 @@
     function sendFirestoreSignal(to, data){
       if(!state.firestore || !state.roomId) return;
       const col = state.firestore.collection('rooms').doc(state.roomId).collection('signals');
-      col.add({ from: state.my.userId, to, data, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+      col.add({ from: state.my.userId, to, data, createdAt: firebase.firestore.FieldValue.serverTimestamp() }).catch(e=>console.warn('send signal fail', e));
     }
 
     async function handleFirestoreSignal(sig){
-      const from = sig.from;
-      const data = sig.data;
-      if(!from || !data) return;
-      if(!state.peers[from]) createPeer(from, false);
-      try{ state.peers[from].peer.signal(data); }catch(e){ console.warn('signal apply err', e); }
+      try{
+        const from = sig.from;
+        const data = sig.data;
+        if(!from || !data) return;
+        if(!state.peers[from]) {
+          console.log('Creating answerer peer for', from);
+          createPeer(from, false);
+        }
+        try{
+          state.peers[from].peer.signal(data);
+        }catch(err){
+          console.warn('Failed to signal peer', from, err);
+        }
+      }catch(e){
+        console.error('handleFirestoreSignal error', e);
+      }
     }
 
     // ========== WebRTC peers ==========
@@ -374,15 +414,35 @@
       if(remoteProfile) state.participants[peerId] = Object.assign(state.participants[peerId]||{}, { username: remoteProfile.username, avatar: remoteProfile.avatar });
       updateParticipantsList();
 
-      p.on('signal', data => { sendFirestoreSignal(peerId, data); });
+      p.on('signal', data => {
+        // send each signal to target via Firestore
+        console.log('Sending signal to', peerId);
+        sendFirestoreSignal(peerId, data);
+      });
+
       p.on('connect', () => {
         state.peers[peerId].connected = true;
+        console.log('DataChannel connected with', peerId);
         try{ p.send(JSON.stringify({ t:'profile', profile: { userId: state.my.userId, username: state.my.username, avatar: state.my.avatar } })); }catch(e){}
         updateParticipantsList();
       });
-      p.on('data', d => { try{ const obj = JSON.parse(d.toString()); handlePeerData(peerId, obj); }catch(e){ console.log('raw data', d.toString()); } });
+
+      p.on('data', d => {
+        try{ const obj = JSON.parse(d.toString()); handlePeerData(peerId, obj); }catch(e){ console.log('raw data', d.toString()); }
+      });
+
       p.on('stream', stream => { attachRemoteStream(peerId, stream); });
-      p.on('close', ()=> { if(state.peers[peerId]){ if(state.peers[peerId].lvlInterval) clearInterval(state.peers[peerId].lvlInterval); delete state.peers[peerId]; } if(state.participants[peerId]) delete state.participants[peerId]; updateParticipantsList(); });
+
+      p.on('close', ()=> {
+        console.log('Peer closed', peerId);
+        if(state.peers[peerId]){
+          if(state.peers[peerId].lvlInterval) clearInterval(state.peers[peerId].lvlInterval);
+          delete state.peers[peerId];
+        }
+        if(state.participants[peerId]) delete state.participants[peerId];
+        updateParticipantsList();
+      });
+
       p.on('error', e => console.warn('peer error', e));
       return p;
     }
@@ -411,7 +471,7 @@
       $('messageInput').value='';
     }
 
-    // ========== UI messages ==========
+    // ========== UI & messages ==========
     const messageHistory = [];
     function addMessageToUI(msg, me=false){
       messageHistory.push(msg);
@@ -598,7 +658,7 @@
       $('createRoomBtn').addEventListener('click', ()=> {
         const r = 'room_' + Math.random().toString(36).slice(2,8);
         $('roomIdInput').value = r;
-        copyRoomLink(); // copy automatically on create
+        copyRoomLink();
       });
 
       $('joinBtn').addEventListener('click', createOrJoinRoom);
