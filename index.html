@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Discord-like P2P Chat (Firebase prefilled)</title>
+
+  <!-- Font Awesome & SimplePeer -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/simple-peer@9.11.1/simplepeer.min.js"></script>
+
+  <!-- Firebase (compat) -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore-compat.js"></script>
+
+  <style>
+    :root{
+      --bg:#202225; --panel:#2f3136; --muted:#72767d; --accent:#5865f2; --text:#dcddde; --avatar-size:44px;
+      font-family: 'Whitney','Helvetica Neue',Helvetica,Arial,sans-serif;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#1f2124,#191a1b);color:var(--text);font-size:14px}
+    .app{display:flex;flex-direction:column;height:100vh;gap:12px;padding:12px;box-sizing:border-box}
+    .topbar{display:flex;align-items:center;gap:12px;background:var(--panel);padding:10px;border-radius:8px}
+    .brand{font-weight:700;display:flex;align-items:center;gap:10px}
+    .brand .logo{width:36px;height:36px;border-radius:8px;background:var(--accent);display:flex;align-items:center;justify-content:center;color:white;font-weight:700}
+    .room-controls{display:flex;gap:8px;align-items:center;margin-left:8px;flex:1}
+    input[type="text"], textarea{background:#1e1f22;border:1px solid #2b2c2f;padding:8px;border-radius:6px;color:var(--text);outline:none}
+    button{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--text);padding:8px 10px;border-radius:8px;cursor:pointer}
+    button.primary{background:var(--accent);border:0}
+    .top-right{display:flex;align-items:center;gap:8px}
+
+    .main{display:flex;flex:1;gap:12px;min-height:0}
+    .left-panel{width:280px;background:var(--panel);border-radius:8px;padding:12px;overflow:auto;box-sizing:border-box}
+    .center-panel{flex:1;background:var(--panel);border-radius:8px;padding:12px;display:flex;flex-direction:column;overflow:hidden;min-width:0}
+    .right-panel{width:320px;background:var(--panel);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:12px}
+    @media (max-width:900px){ .main{flex-direction:column} .left-panel{width:100%} .right-panel{width:100%} }
+
+    .participants-title{font-weight:700;margin-bottom:8px;color:var(--muted)}
+    .participants{display:flex;flex-direction:column;gap:8px}
+    .participant{display:flex;align-items:center;gap:8px;padding:6px;border-radius:8px;cursor:default}
+    .participant .avatar{width:var(--avatar-size);height:var(--avatar-size);border-radius:50%;overflow:hidden;position:relative;border:2px solid transparent;flex-shrink:0}
+    .participant.speaking .avatar{box-shadow:0 0 0 4px rgba(90,165,255,0.12);border-color:var(--accent)}
+    .participant .meta{display:flex;flex-direction:column}
+    .participant .meta .name{font-weight:600}
+    .participant .meta .sub{font-size:12px;color:var(--muted)}
+
+    .messages{flex:1;overflow:auto;padding-right:8px}
+    .message{display:flex;gap:8px;padding:8px;border-radius:8px}
+    .message.me{background:rgba(255,255,255,0.02)}
+    .message .m-avatar{width:40px;height:40px;border-radius:50%;overflow:hidden;flex-shrink:0}
+    .message .m-body{display:flex;flex-direction:column}
+    .m-header{display:flex;gap:8px;align-items:center}
+    .m-header .m-name{font-weight:700}
+    .m-header .m-time{color:var(--muted);font-size:12px}
+
+    .composer{display:flex;gap:8px;align-items:center;margin-top:8px}
+    .composer textarea{flex:1;min-height:48px;max-height:160px;resize:none;padding:10px;border-radius:8px;background:#151516;border:1px solid #2b2c2f;color:var(--text)}
+
+    .voice-controls{display:flex;flex-direction:column;align-items:center;gap:8px}
+    .big-voice-btn{width:84px;height:84px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:28px;border:0;background:var(--accent);box-shadow:0 6px 18px rgba(88,101,242,0.18);cursor:pointer}
+    .small-toggle{display:flex;gap:8px;align-items:center}
+
+    .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,0.6);display:none;align-items:center;justify-content:center;z-index:40}
+    .modal{background:var(--panel);padding:18px;border-radius:10px;width:520px;max-width:95%}
+    .avatar-preview{width:128px;height:128px;border-radius:50%;overflow:hidden;background:#222;display:flex;align-items:center;justify-content:center;font-size:36px;color:var(--muted)}
+    .muted{color:var(--muted)} .small{font-size:13px}
+    .invite-area{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+    textarea.invite{width:100%;min-height:72px;background:#151516;border:1px solid #2b2c2f;color:var(--text);padding:8px;border-radius:8px}
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <div class="topbar">
+      <div class="brand">
+        <div class="logo">P2P</div>
+        <div>Discord-like P2P Chat</div>
+      </div>
+
+      <div class="room-controls">
+        <!-- Firebase config is prefilled automatically in script -->
+        <input id="firebaseConfig" type="text" placeholder='Firebase config JSON (автоматически вставлен)' style="width:420px" />
+        <button id="connectFirebaseBtn">Подключиться к Firebase</button>
+
+        <input id="roomIdInput" type="text" placeholder="ID комнаты (например party-room)" style="width:180px" />
+        <button id="createRoomBtn">Создать комнату</button>
+        <button id="joinBtn" class="primary">Подключиться к комнате</button>
+        <!-- New: copy room link button -->
+        <button id="copyRoomBtn" title="Копировать ссылку комнаты" style="margin-left:6px"><i class="fa fa-link"></i></button>
+      </div>
+
+      <div class="top-right">
+        <button id="profileBtn" title="Настройки профиля"><i class="fa fa-cog"></i></button>
+        <div style="display:flex;align-items:center;gap:8px">
+          <div id="miniAvatar" style="width:36px;height:36px;border-radius:50%;overflow:hidden;background:#333"></div>
+          <div id="miniName" class="muted small"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="main">
+      <aside class="left-panel">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div class="participants-title">Участники <span id="participantsCount" class="muted small"></span></div>
+          <div class="muted small">до 8</div>
+        </div>
+        <div class="participants" id="participantsList"></div>
+
+        <div style="margin-top:12px">
+          <div style="font-weight:700;margin-bottom:6px">Invite (manual)</div>
+          <div class="small muted">Если хотите без Firebase — используйте manual invite (копировать offer/answer).</div>
+          <div class="invite-area">
+            <div style="display:flex;gap:6px">
+              <button id="createInviteBtn">Создать Invite</button>
+              <button id="pasteAnswerBtn">Вставить ответ/offer</button>
+            </div>
+            <textarea id="inviteOutput" class="invite" placeholder="Offer/Answer будет здесь"></textarea>
+            <div style="display:flex;gap:6px">
+              <button id="copyInviteBtn">Копировать</button>
+              <button id="clearInviteBtn">Очистить</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="center-panel">
+        <div class="messages" id="messages"></div>
+        <div class="typing muted small" id="typingIndicator" style="display:none">печатает...</div>
+
+        <div class="composer">
+          <textarea id="messageInput" placeholder="Введите сообщение и нажмите Отправить..."></textarea>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button id="sendBtn" class="primary">Отправить</button>
+            <button id="mentionBtn" title="Упомянуть выделенного" class="small"><i class="fa fa-at"></i></button>
+          </div>
+        </div>
+      </main>
+
+      <aside class="right-panel">
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div style="font-weight:700">Голосовой канал</div>
+            <div id="voiceStatus" class="muted small">Не в канале</div>
+          </div>
+
+          <div class="voice-controls center">
+            <button id="voiceBtn" class="big-voice-btn"><i id="voiceIcon" class="fa fa-phone"></i></button>
+            <div class="small-toggle">
+              <button id="micToggle" title="Вкл/выкл микрофон"><i id="micIcon" class="fa fa-microphone"></i></button>
+              <div id="localLevel" class="muted small">—</div>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid rgba(255,255,255,0.03);padding-top:10px">
+            <div style="font-weight:700;margin-bottom:8px">Настройки</div>
+            <div class="muted small">Максимум участников: 8</div>
+            <div class="muted small">Аватар: png/jpg/gif/webp ≤ 2MB</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Profile Modal (unchanged) -->
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
+      <h3 id="profileTitle">Настройки профиля</h3>
+      <div style="display:flex;gap:12px;align-items:center">
+        <div class="avatar-preview" id="avatarPreview"></div>
+        <div style="flex:1">
+          <label>Имя пользователя</label><br/>
+          <input id="usernameInput" type="text" maxlength="32" style="width:100%" />
+          <div class="small muted">2–32 символа</div>
+        </div>
+      </div>
+
+      <div style="margin-top:12px">
+        <div style="font-weight:700;margin-bottom:6px">Аватар</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <label class="button" style="margin-right:6px">
+            <button id="pickFileBtn">Выбрать файл</button>
+            <input id="avatarFile" type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="file-input" />
+          </label>
+          <input id="avatarUrlInput" type="url" placeholder="URL аватарки (https:// или data:image/...)" style="flex:1" />
+          <button id="resetAvatarBtn">Сбросить</button>
+        </div>
+        <div class="small muted" style="margin-top:6px">Макс 2MB. Поддерживаемые: PNG, JPEG, GIF, WebP</div>
+      </div>
+
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+        <button id="cancelProfileBtn">Отмена</button>
+        <button id="saveProfileBtn" class="primary">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ================= Firebase config (предзаполнен) =================
+    const firebaseConfig = {
+      apiKey: "AIzaSyAWq9olr91Ws7bF6k2GyzvPtCODRgAtEGY",
+      authDomain: "voice-3c837.firebaseapp.com",
+      projectId: "voice-3c837",
+      storageBucket: "voice-3c837.firebasestorage.app",
+      messagingSenderId: "240386214286",
+      appId: "1:240386214286:web:cf02696e15efa0270b7cdf",
+      measurementId: "G-J7JSG6CL45"
+    };
+
+    // ========== State & utils ==========
+    const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+    const MAX_PARTICIPANTS = 8;
+    const STUN_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+    const state = {
+      firebaseApp: null,
+      firestore: null,
+      roomId: null,
+      my: { userId: null, username: null, avatar: null },
+      peers: {},
+      participants: {},
+      localStream: null,
+      inVoice: false,
+      micEnabled: true,
+      manualTempPeers: {}
+    };
+
+    function $(id){ return document.getElementById(id); }
+    function uuid(){ return 'u_' + Math.random().toString(36).slice(2,11); }
+    function nowTime(){ const d=new Date(); return d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); }
+
+    // ========== Profile ==========
+    function loadProfile(){
+      const stored = localStorage.getItem('p2p_profile_v1');
+      if(stored) try{ Object.assign(state.my, JSON.parse(stored)); }catch(e){}
+      if(!state.my.userId) state.my.userId = uuid();
+      if(!state.my.username) state.my.username = 'Гость_' + Math.floor(1000 + Math.random()*9000);
+      if(!state.my.avatar) state.my.avatar = generateDefaultAvatar(state.my.username);
+      updateMiniProfileUI();
+      $('avatarPreview').style.backgroundImage = `url(${state.my.avatar})`;
+    }
+    function saveProfileLocal(){ localStorage.setItem('p2p_profile_v1', JSON.stringify(state.my)); updateMiniProfileUI(); }
+    function generateDefaultAvatar(name){
+      const initials = (name || 'U').split(/\s+/).map(s=>s[0]).slice(0,2).join('').toUpperCase();
+      const canvas = document.createElement('canvas'); canvas.width=128; canvas.height=128;
+      const ctx = canvas.getContext('2d');
+      let h=0; for(let i=0;i<name.length;i++) h=(h<<5)-h+name.charCodeAt(i);
+      const hue = Math.abs(h)%360;
+      ctx.fillStyle = `hsl(${hue} 60% 40%)`; ctx.fillRect(0,0,128,128);
+      ctx.font='64px sans-serif'; ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(initials,64,68); return canvas.toDataURL('image/png');
+    }
+    function openProfileSettings(){ $('modalBackdrop').style.display='flex'; $('usernameInput').value=state.my.username; $('avatarUrlInput').value=''; }
+    function closeProfileSettings(){ $('modalBackdrop').style.display='none'; }
+    function handleAvatarUpload(file){
+      if(!file) return;
+      if(file.size > MAX_AVATAR_BYTES){ alert('Файл слишком большой (макс 2MB)'); return; }
+      const allowed = ['image/png','image/jpeg','image/gif','image/webp'];
+      if(!allowed.includes(file.type)){ alert('Недопустимый формат'); return; }
+      const reader = new FileReader();
+      reader.onload = ()=>{ $('avatarPreview').style.backgroundImage = `url(${reader.result})`; $('avatarPreview').dataset.temp = reader.result; };
+      reader.readAsDataURL(file);
+    }
+    function validateAvatarUrl(url){ return url.startsWith('https://') || url.startsWith('data:image/'); }
+    function saveProfile(){
+      const name = $('usernameInput').value.trim();
+      if(name.length < 2 || name.length > 32){ alert('Имя должно быть 2–32 символа'); return; }
+      state.my.username = name;
+      let newAvatar = null;
+      if($('avatarPreview').dataset.temp) newAvatar = $('avatarPreview').dataset.temp;
+      else if($('avatarUrlInput').value.trim()){
+        const v = $('avatarUrlInput').value.trim();
+        if(validateAvatarUrl(v)) newAvatar = v; else { alert('Недопустимый URL аватарки'); return; }
+      }
+      if(newAvatar) state.my.avatar = newAvatar;
+      saveProfileLocal(); closeProfileSettings(); broadcastPresence();
+    }
+    function updateMiniProfileUI(){ $('miniAvatar').style.backgroundImage = `url(${state.my.avatar})`; $('miniName').textContent = state.my.username; }
+
+    // ========== Firebase init (auto) ==========
+    function initFirebaseAuto(){
+      try{
+        if(!state.firebaseApp){
+          state.firebaseApp = firebase.initializeApp(firebaseConfig);
+          state.firestore = firebase.firestore();
+          $('firebaseConfig').value = JSON.stringify(firebaseConfig);
+          console.log('Firebase initialized');
+        }
+      }catch(e){
+        console.warn('Firebase init error', e);
+        alert('Ошибка инициализации Firebase: ' + e.message);
+      }
+    }
+
+    // ========== Firestore signaling ==========
+    async function createOrJoinRoom(){
+      const room = $('roomIdInput').value.trim();
+      if(!room){ alert('Введите ID комнаты'); return; }
+      if(!state.firestore){ alert('Firebase не инициализирован'); return; }
+      state.roomId = room;
+      const partRef = state.firestore.collection('rooms').doc(state.roomId).collection('participants').doc(state.my.userId);
+      await partRef.set({ userId: state.my.userId, username: state.my.username, avatar: state.my.avatar, joinedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      state.firestore.collection('rooms').doc(state.roomId).collection('participants').onSnapshot(snapshot => {
+        snapshot.docChanges().forEach(ch => {
+          const d = ch.doc.data();
+          if(ch.type === 'added' || ch.type === 'modified'){
+            if(d.userId !== state.my.userId) state.participants[d.userId] = { userId: d.userId, username: d.username, avatar: d.avatar, speaking:false };
+          }
+          if(ch.type === 'removed'){
+            if(state.participants[d.userId]) delete state.participants[d.userId];
+            if(state.peers[d.userId]){ try{ state.peers[d.userId].peer.destroy(); }catch(e){} delete state.peers[d.userId]; }
+          }
+        });
+        updateParticipantsList();
+        snapshot.docs.forEach(doc => {
+          const d = doc.data();
+          if(d.userId !== state.my.userId && !state.peers[d.userId]){
+            createPeer(d.userId, true, { username: d.username, avatar: d.avatar });
+          }
+        });
+      });
+
+      state.firestore.collection('rooms').doc(state.roomId).collection('signals')
+        .where('to', 'in', [state.my.userId, 'all']).orderBy('createdAt')
+        .onSnapshot(snapshot => {
+          snapshot.docChanges().forEach(ch => {
+            if(ch.type === 'added'){
+              const sig = ch.doc.data();
+              if(sig.from === state.my.userId) return;
+              handleFirestoreSignal(sig);
+            }
+          });
+        });
+
+      $('voiceStatus').textContent = 'В комнате: ' + state.roomId;
+      broadcastPresence();
+      const base = location.origin + location.pathname;
+      history.replaceState(null, '', `${base}#room=${encodeURIComponent(state.roomId)}`);
+    }
+
+    function broadcastPresence(){
+      if(!state.firestore || !state.roomId) return;
+      state.firestore.collection('rooms').doc(state.roomId).collection('participants').doc(state.my.userId)
+        .set({ userId: state.my.userId, username: state.my.username, avatar: state.my.avatar, joinedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
+    }
+
+    function sendFirestoreSignal(to, data){
+      if(!state.firestore || !state.roomId) return;
+      const col = state.firestore.collection('rooms').doc(state.roomId).collection('signals');
+      col.add({ from: state.my.userId, to, data, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    }
+
+    async function handleFirestoreSignal(sig){
+      const from = sig.from;
+      const data = sig.data;
+      if(!from || !data) return;
+      if(!state.peers[from]) createPeer(from, false);
+      try{ state.peers[from].peer.signal(data); }catch(e){ console.warn('signal apply err', e); }
+    }
+
+    // ========== WebRTC peers ==========
+    async function initializeLocalStream(){
+      try{
+        const stream = await navigator.mediaDevices.getUserMedia({ audio:true, video:false });
+        state.localStream = stream; initLocalAudioLevel(stream); return stream;
+      }catch(e){ console.warn('mic denied', e); return null; }
+    }
+
+    function createPeer(peerId, initiator=false, remoteProfile=null){
+      if(Object.keys(state.peers).length >= MAX_PARTICIPANTS - 1 && !state.peers[peerId]) { console.warn('Max peers reached'); return; }
+      const opts = { initiator, trickle: true, config: { iceServers: STUN_SERVERS } };
+      if(state.localStream) opts.stream = state.localStream;
+      const p = new SimplePeer(opts);
+      state.peers[peerId] = { peer: p, connected:false, stream: null };
+
+      if(remoteProfile) state.participants[peerId] = Object.assign(state.participants[peerId]||{}, { username: remoteProfile.username, avatar: remoteProfile.avatar });
+      updateParticipantsList();
+
+      p.on('signal', data => { sendFirestoreSignal(peerId, data); });
+      p.on('connect', () => {
+        state.peers[peerId].connected = true;
+        try{ p.send(JSON.stringify({ t:'profile', profile: { userId: state.my.userId, username: state.my.username, avatar: state.my.avatar } })); }catch(e){}
+        updateParticipantsList();
+      });
+      p.on('data', d => { try{ const obj = JSON.parse(d.toString()); handlePeerData(peerId, obj); }catch(e){ console.log('raw data', d.toString()); } });
+      p.on('stream', stream => { attachRemoteStream(peerId, stream); });
+      p.on('close', ()=> { if(state.peers[peerId]){ if(state.peers[peerId].lvlInterval) clearInterval(state.peers[peerId].lvlInterval); delete state.peers[peerId]; } if(state.participants[peerId]) delete state.participants[peerId]; updateParticipantsList(); });
+      p.on('error', e => console.warn('peer error', e));
+      return p;
+    }
+
+    function handlePeerData(peerId, obj){
+      if(!obj.t) return;
+      switch(obj.t){
+        case 'msg':
+          addMessageToUI({ from: peerId, username: state.participants[peerId]?.username || 'Гость', avatar: state.participants[peerId]?.avatar || '', text: obj.text, time: nowTime() }, false);
+          notifyIfHidden();
+          break;
+        case 'profile':
+          const p = obj.profile; state.participants[p.userId] = Object.assign(state.participants[p.userId]||{}, { username: p.username, avatar: p.avatar }); updateParticipantsList();
+          break;
+        case 'typing':
+          showTypingIndicator(peerId); break;
+      }
+    }
+
+    function sendMessage(){
+      const txt = $('messageInput').value.trim(); if(!txt) return;
+      const obj = { t:'msg', text: txt, from: state.my.userId, username: state.my.username, time: nowTime() };
+      addMessageToUI({ from: state.my.userId, username: state.my.username, avatar: state.my.avatar, text: txt, time: nowTime() }, true);
+      Object.values(state.peers).forEach(pobj => { try{ pobj.peer.send(JSON.stringify(obj)); }catch(e){} });
+      if(state.firestore && state.roomId) state.firestore.collection('rooms').doc(state.roomId).collection('messages').add({ from: state.my.userId, text: txt, username: state.my.username, avatar: state.my.avatar, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+      $('messageInput').value='';
+    }
+
+    // ========== UI messages ==========
+    const messageHistory = [];
+    function addMessageToUI(msg, me=false){
+      messageHistory.push(msg);
+      const messages = $('messages'); const el = document.createElement('div'); el.className = 'message' + (me ? ' me' : '');
+      const avatarDiv = document.createElement('div'); avatarDiv.className = 'm-avatar'; avatarDiv.style.backgroundImage = `url(${msg.avatar || generateDefaultAvatar(msg.username)})`; avatarDiv.style.backgroundSize='cover';
+      const body = document.createElement('div'); body.className = 'm-body';
+      const header = document.createElement('div'); header.className = 'm-header';
+      const nameEl = document.createElement('div'); nameEl.className='m-name'; nameEl.textContent = msg.username;
+      nameEl.style.cursor = 'pointer'; nameEl.addEventListener('dblclick', ()=> mentionUser(msg.username));
+      const timeEl = document.createElement('div'); timeEl.className='m-time muted'; timeEl.textContent = msg.time || nowTime();
+      header.appendChild(nameEl); header.appendChild(timeEl);
+      const textEl = document.createElement('div'); textEl.textContent = msg.text;
+      body.appendChild(header); body.appendChild(textEl);
+      el.appendChild(avatarDiv); el.appendChild(body);
+      messages.appendChild(el); messages.scrollTop = messages.scrollHeight;
+    }
+    function refreshMessagesUI(){ $('messages').innerHTML=''; messageHistory.forEach(m => addMessageToUI(m, m.from === state.my.userId)); }
+
+    // ========== Audio & speaking ==========
+    let localAnalyser, localLevelInterval;
+    function initLocalAudioLevel(stream){
+      try{
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = ctx.createMediaStreamSource(stream);
+        localAnalyser = ctx.createAnalyser(); localAnalyser.fftSize = 256;
+        src.connect(localAnalyser);
+        if(localLevelInterval) clearInterval(localLevelInterval);
+        localLevelInterval = setInterval(()=>{
+          const data = new Uint8Array(localAnalyser.fftSize/2);
+          localAnalyser.getByteFrequencyData(data);
+          const avg = data.reduce((a,b)=>a+b,0)/data.length;
+          const lvl = Math.round(avg);
+          $('localLevel').textContent = lvl > 10 ? '🔊' : '—';
+          updateSpeakingIndicator(state.my.userId, lvl > 10);
+        }, 150);
+      }catch(e){ console.warn('audio level init failed', e); }
+    }
+
+    function attachRemoteStream(peerId, stream){
+      const audio = document.createElement('audio'); audio.autoplay = true; audio.srcObject = stream; audio.style.display='none'; document.body.appendChild(audio);
+      if(state.peers[peerId]) state.peers[peerId].stream = stream;
+      try{
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser(); analyser.fftSize = 256;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.fftSize/2);
+        const tick = ()=>{ analyser.getByteFrequencyData(data); const avg = data.reduce((a,b)=>a+b,0)/data.length; const speaking = avg > 10; updateSpeakingIndicator(peerId, speaking); };
+        if(state.peers[peerId] && !state.peers[peerId].lvlInterval) state.peers[peerId].lvlInterval = setInterval(tick, 150);
+      }catch(e){ console.warn('remote analyser fail', e); }
+    }
+
+    function updateSpeakingIndicator(userId, isSpeaking){
+      if(state.participants[userId]) state.participants[userId].speaking = isSpeaking;
+      if(userId === state.my.userId){ const el=$('miniAvatar'); el.style.boxShadow = isSpeaking ? '0 0 0 6px rgba(88,101,242,0.12)' : 'none'; }
+      const item = document.querySelector(`.participant[data-id="${userId}"]`);
+      if(item){ if(isSpeaking) item.classList.add('speaking'); else item.classList.remove('speaking'); }
+    }
+
+    // ========== Participants UI ==========
+    function updateParticipantsList(){
+      const container = $('participantsList'); container.innerHTML = '';
+      const all = [ { userId: state.my.userId, username: state.my.username, avatar: state.my.avatar } ].concat(Object.values(state.participants).filter(p=>p.userId !== state.my.userId));
+      $('participantsCount').textContent = `(${all.length}/8)`;
+      all.forEach(p => {
+        const div = document.createElement('div'); div.className = 'participant'; div.dataset.id = p.userId;
+        if(p.speaking) div.classList.add('speaking');
+        const avatar = document.createElement('div'); avatar.className='avatar'; avatar.style.backgroundImage = `url(${p.avatar || generateDefaultAvatar(p.username)})`; avatar.style.backgroundSize='cover';
+        const meta = document.createElement('div'); meta.className='meta';
+        const name = document.createElement('div'); name.className='name'; name.textContent = p.username; name.title='Двойной клик — упомянуть';
+        name.addEventListener('dblclick', ()=> mentionUser(p.username));
+        const sub = document.createElement('div'); sub.className='sub'; sub.textContent = p.userId===state.my.userId ? 'Вы' : (state.peers[p.userId] && state.peers[p.userId].connected ? 'В сети' : 'Оффлайн');
+        meta.appendChild(name); meta.appendChild(sub);
+        div.appendChild(avatar); div.appendChild(meta);
+        div.addEventListener('contextmenu', (ev)=>{ ev.preventDefault(); if(confirm('Упомянуть пользователя?')) mentionUser(p.username); });
+        container.appendChild(div);
+      });
+    }
+    function mentionUser(username){ const ta=$('messageInput'); ta.value = ta.value + `@${username} `; ta.focus(); }
+
+    // ========== Typing & notifications ==========
+    let typingTimeout;
+    function showTypingIndicator(peerId){ $('typingIndicator').style.display='block'; clearTimeout(typingTimeout); typingTimeout = setTimeout(()=> $('typingIndicator').style.display='none', 2000); }
+    function notifyIfHidden(){ if(document.hidden){ try{ new Notification('Новый чат', { body: 'Новое сообщение' }); }catch(e){} } }
+
+    // ========== Manual invite helpers ==========
+    function encodeSignal(obj){ return btoa(JSON.stringify(obj)); }
+    function decodeSignal(str){ try{ return JSON.parse(atob(str)); }catch(e){ return null; } }
+
+    function createInvite(){
+      const tmpId = 'manual_' + Math.random().toString(36).slice(2,8);
+      const p = new SimplePeer({ initiator:true, trickle:false, config: { iceServers: STUN_SERVERS }, stream: state.localStream || undefined });
+      state.manualTempPeers[tmpId] = p;
+      p.on('signal', data => {
+        const payload = { type:'offer', from: state.my.userId, data, profile: { userId: state.my.userId, username: state.my.username, avatar: state.my.avatar } };
+        $('inviteOutput').value = encodeSignal(payload);
+      });
+      p.on('connect', ()=> alert('Manual peer connected'));
+      p.on('data', d => { try{ handlePeerData(tmpId, JSON.parse(d.toString())); }catch(e){} });
+      p.on('error', e => console.warn('manual peer err', e));
+    }
+
+    function applyAnswerToManualPeer(answerBase64){
+      const answer = decodeSignal(answerBase64);
+      if(!answer || answer.type !== 'answer'){ alert('Недействительный answer'); return; }
+      const tmpKey = Object.keys(state.manualTempPeers).find(k => k);
+      if(!tmpKey){ alert('Не найден temp peer; создайте invite сначала'); return; }
+      try{ state.manualTempPeers[tmpKey].signal(answer.data); }catch(e){ console.warn('apply answer fail', e); }
+      if(answer.profile && answer.profile.userId){
+        state.participants[answer.profile.userId] = { userId: answer.profile.userId, username: answer.profile.username, avatar: answer.profile.avatar };
+        state.peers[answer.profile.userId] = { peer: state.manualTempPeers[tmpKey], connected:false };
+        delete state.manualTempPeers[tmpKey];
+        updateParticipantsList();
+      }
+    }
+
+    function acceptInvite(offerBase64){
+      const offer = decodeSignal(offerBase64);
+      if(!offer || offer.type !== 'offer'){ alert('Недействительный offer'); return; }
+      const peerId = offer.from || ('manual_' + Math.random().toString(36).slice(2,8));
+      const peer = new SimplePeer({ initiator:false, trickle:false, config: { iceServers: STUN_SERVERS }, stream: state.localStream || undefined });
+      state.peers[peerId] = { peer, connected:false };
+      if(offer.profile) state.participants[peerId] = { userId: offer.profile.userId, username: offer.profile.username, avatar: offer.profile.avatar };
+      updateParticipantsList();
+
+      peer.on('signal', data => {
+        const payload = { type:'answer', from: state.my.userId, data, profile: { userId: state.my.userId, username: state.my.username, avatar: state.my.avatar } };
+        $('inviteOutput').value = encodeSignal(payload);
+      });
+      peer.on('connect', ()=> state.peers[peerId].connected = true);
+      peer.on('data', d => { try{ handlePeerData(peerId, JSON.parse(d.toString())); }catch(e){} });
+      peer.on('stream', s => attachRemoteStream(peerId, s));
+      peer.on('error', e => console.warn('manual accept err', e));
+      try{ peer.signal(offer.data); }catch(e){ console.warn('apply offer err', e); }
+    }
+
+    // ========== Copy room link helper ==========
+    function getRoomLink(roomId){
+      const base = location.origin + location.pathname;
+      return `${base}#room=${encodeURIComponent(roomId)}`;
+    }
+
+    async function copyRoomLink(){
+      let room = ($('roomIdInput')||{}).value || '';
+      if(!room){
+        room = 'room_' + Math.random().toString(36).slice(2,8);
+        $('roomIdInput').value = room;
+      }
+      const link = getRoomLink(room);
+      try{
+        await navigator.clipboard.writeText(link);
+        alert('Ссылка комнаты скопирована в буфер:\n' + link);
+      }catch(e){
+        prompt('Скопируйте ссылку вручную:', link);
+      }
+    }
+
+    // ========== Init & bindings ==========
+    (function init(){
+      loadProfile();
+      initFirebaseAuto();
+
+      // UI bindings
+      $('profileBtn').addEventListener('click', openProfileSettings);
+      $('cancelProfileBtn').addEventListener('click', ()=>{ delete $('avatarPreview').dataset.temp; closeProfileSettings(); });
+      $('pickFileBtn').addEventListener('click', ()=>$('avatarFile').click());
+      $('avatarFile').addEventListener('change', (e)=> handleAvatarUpload(e.target.files[0]));
+      $('avatarUrlInput').addEventListener('input', (e)=> { const v=e.target.value.trim(); if(validateAvatarUrl(v)) $('avatarPreview').style.backgroundImage = `url(${v})`; });
+      $('resetAvatarBtn').addEventListener('click', ()=>{ $('avatarPreview').style.backgroundImage = `url(${generateDefaultAvatar($('usernameInput').value||state.my.username)})`; $('avatarPreview').dataset.temp = $('avatarPreview').style.backgroundImage; });
+      $('saveProfileBtn').addEventListener('click', saveProfile);
+
+      $('connectFirebaseBtn').addEventListener('click', ()=> {
+        const txt = $('firebaseConfig').value.trim();
+        if(!txt) return alert('Поле пустое');
+        try{
+          const cfg = JSON.parse(txt);
+          if(state.firebaseApp) return alert('Firebase уже инициализирован');
+          state.firebaseApp = firebase.initializeApp(cfg);
+          state.firestore = firebase.firestore();
+          alert('Firebase подключён через ручной ввод конфига');
+        }catch(e){ alert('Неверный JSON конфига'); }
+      });
+
+      $('createRoomBtn').addEventListener('click', ()=> {
+        const r = 'room_' + Math.random().toString(36).slice(2,8);
+        $('roomIdInput').value = r;
+        copyRoomLink(); // copy automatically on create
+      });
+
+      $('joinBtn').addEventListener('click', createOrJoinRoom);
+      $('copyRoomBtn').addEventListener('click', copyRoomLink);
+
+      $('createInviteBtn').addEventListener('click', async ()=>{
+        if(!state.localStream) await initializeLocalStream();
+        createInvite();
+        alert('Offer создан в поле Invite. Скопируйте и отправьте другу. Когда он вернёт answer — вставьте его через "Вставить ответ/offer".');
+      });
+      $('pasteAnswerBtn').addEventListener('click', ()=>{
+        const ans = prompt('Вставьте answer или offer (base64):');
+        if(!ans) return;
+        const dec = decodeSignal(ans.trim());
+        if(!dec){ alert('Неверная строка'); return; }
+        if(dec.type === 'offer'){ if(!state.localStream) initializeLocalStream().then(()=>acceptInvite(ans.trim())); else acceptInvite(ans.trim()); }
+        else if(dec.type === 'answer'){ applyAnswerToManualPeer(ans.trim()); }
+        else alert('Неизвестный тип: ' + dec.type);
+      });
+      $('copyInviteBtn').addEventListener('click', ()=> {
+        const v = $('inviteOutput').value.trim(); if(!v) return alert('Нет данных'); navigator.clipboard?.writeText(v).then(()=>alert('Скопировано'));
+      });
+      $('clearInviteBtn').addEventListener('click', ()=> $('inviteOutput').value='');
+
+      $('voiceBtn').addEventListener('click', async ()=>{
+        if(!state.inVoice){ await initializeLocalStream(); state.inVoice = true; $('voiceBtn').style.background='var(--red)'; $('voiceIcon').className='fa fa-phone-slash'; $('voiceStatus').textContent='В голосовом канале'; if(state.roomId) broadcastPresence(); }
+        else { state.inVoice = false; $('voiceBtn').style.background='var(--accent)'; $('voiceIcon').className='fa fa-phone'; $('voiceStatus').textContent='Не в канале'; if(state.localStream){ state.localStream.getTracks().forEach(t=>t.stop()); state.localStream=null; } }
+      });
+
+      $('micToggle').addEventListener('click', ()=> { state.micEnabled = !state.micEnabled; $('micIcon').className = state.micEnabled ? 'fa fa-microphone' : 'fa fa-microphone-slash'; if(state.localStream) state.localStream.getAudioTracks().forEach(t => t.enabled = state.micEnabled); });
+
+      $('sendBtn').addEventListener('click', sendMessage);
+      $('messageInput').addEventListener('keydown', (e)=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMessage(); } else { const obj={ t:'typing', from: state.my.userId }; Object.values(state.peers).forEach(pobj=>{ try{ pobj.peer.send(JSON.stringify(obj)); }catch(e){} }); } });
+
+      // parse room from hash
+      setTimeout(()=> {
+        const h = location.hash.slice(1);
+        if(!h) return;
+        const params = {};
+        h.split('&').forEach(seg => { const kv = seg.split('='); if(kv[0]) params[kv[0]] = decodeURIComponent(kv[1]||''); });
+        if(params.room) $('roomIdInput').value = params.room;
+      }, 200);
+
+      window.addEventListener('beforeunload', async ()=> {
+        if(state.roomId && state.firestore){
+          try{ await state.firestore.collection('rooms').doc(state.roomId).collection('participants').doc(state.my.userId).delete(); }catch(e){}
+        }
+      });
+
+      if(typeof Notification !== 'undefined' && Notification.permission !== 'granted') Notification.requestPermission().catch(()=>{});
+    })();
+  </script>
+</body>
+</html>
